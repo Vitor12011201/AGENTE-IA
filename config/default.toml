@@ -1,0 +1,27 @@
+[lmstudio]
+base_url = "http://127.0.0.1:1234/v1"
+model_preference = "gemma-4-e2b"
+model_id = ""
+context_length = 65536
+
+[hermes]
+base_url = "http://127.0.0.1:8765/v1"
+profile_name = "personal-ai"
+api_port = 8765
+
+[audio]
+input_device = -1
+output_device = -1
+capture_rate = 16000
+max_record_seconds = 30
+record_timeout_seconds = 30
+hermes_timeout_seconds = 180
+stt_backend = "faster-whisper"
+stt_model = "base"
+stt_language = "pt"
+stt_device = "cpu"
+stt_compute_type = "int8"
+tts_backend = "piper"
+tts_voice = "pt_BR-faber-medium"
+speech_speed = 1.0
+models_dir = "data/voice-models"

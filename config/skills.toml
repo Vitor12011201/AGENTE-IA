@@ -1,0 +1,12 @@
+[sites]
+youtube = "https://www.youtube.com/"
+github = "https://github.com/"
+google = "https://www.google.com/"
+chatgpt = "https://chatgpt.com/"
+
+[tools]
+yt_dlp_path = ""
+
+# Caminhos de aplicativos sao configurados somente em data/luffy/skills.toml:
+# [apps]
+# steam = "C:\\Program Files (x86)\\Steam\\Steam.exe"
