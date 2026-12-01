@@ -10,7 +10,7 @@ import sys
 from .config import load_settings
 from .diagnostics import diagnose
 from .hermes import HermesClient, read_profile_key
-from .models import LMStudioCatalog
+from .models import LMStudioCatalog, save_model_selection
 from .prepare import prepare
 
 
@@ -24,6 +24,17 @@ def _parser():
         if name in ("chat", "voice", "start-voice"):
             command.add_argument("--debug-routing", action="store_true",
                                  help="Mostrar decisões de roteamento neste terminal; não salva transcrições")
+            command.add_argument("--legacy-routing", action="store_true",
+                                 help="Usar o roteador 0.4.3 sem o planejador")
+    models = commands.add_parser("models", help="Modelos locais disponíveis e seleção privada")
+    model_ops = models.add_subparsers(dest="operation", required=True)
+    for name in ("list", "active"):
+        model_ops.add_parser(name)
+    probe = model_ops.add_parser("probe", help="Testar capacidades com dados sintéticos locais")
+    probe.add_argument("id")
+    selected = model_ops.add_parser("select")
+    selected.add_argument("role", choices=("conversation", "planner"))
+    selected.add_argument("id", help="Identificador exato de um modelo já carregado")
     identity = commands.add_parser("identity", help="Mostrar ou preparar identidade local")
     identity.add_argument("--init-local", action="store_true",
                           help="Copiar identidade padrao para arquivo privado, sem sobrescrever")
@@ -169,6 +180,36 @@ def main(argv: list[str] | None = None) -> int:
                           "conversation": conversation.__file__, "intent": intent.__file__})
     try:
         settings = load_settings()
+        if args.command == "models":
+            catalog = LMStudioCatalog(settings.lmstudio_url)
+            ids, loaded = catalog.available_ids(), catalog.loaded_contexts()
+            if args.operation == "list":
+                for identifier in ids:
+                    print(f"{identifier} | " +
+                          (f"carregado | contexto={loaded[identifier]}" if identifier in loaded
+                           else "não carregado; capacidades não verificadas"))
+            elif args.operation == "active":
+                current = catalog.select(settings.model_preference, settings.model_id)
+                print(f"Conversa: {current.identifier} | contexto={current.context_length or 'desconhecido'}")
+                print(f"Planejamento: {settings.planner_model_id or current.identifier} | "
+                      "adaptador=LM Studio tool calling")
+            elif args.operation == "probe":
+                print(json.dumps(catalog.probe_capabilities(args.id), ensure_ascii=False))
+            else:
+                if args.id not in ids or args.id not in loaded:
+                    raise ValueError("Modelo não está carregado no LM Studio; carregue-o explicitamente antes")
+                if args.role == "conversation" and loaded[args.id] < settings.context_length:
+                    raise ValueError(f"Contexto ativo insuficiente: {loaded[args.id]} < {settings.context_length}")
+                previous = settings.model_id or catalog.select(settings.model_preference).identifier
+                if args.role == "planner" and not catalog.probe_capabilities(args.id)["tool_calling"]:
+                    raise ValueError("Modelo não demonstrou tool calling local nesta sonda; seleção recusada")
+                save_model_selection(args.role, args.id)
+                print(f"Modelo de {args.role} selecionado localmente: {args.id}")
+                if args.role == "conversation" and args.id != previous:
+                    from .sessions import SQLiteSessionStore
+                    print("Nova sessão criada; o histórico anterior foi preservado: " +
+                          SQLiteSessionStore().new())
+            return 0
         if args.command in ("identity", "memory", "sessions", "skills", "permissions", "activity"):
             return _manage(args)
         if args.command == "doctor":
@@ -209,10 +250,23 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "start-voice":
             from .launcher import run_with_gateway
             return run_with_gateway(settings, lambda: main(
-                ["voice"] + (["--debug-routing"] if args.debug_routing else [])))
+                ["voice"] + (["--debug-routing"] if args.debug_routing else []) +
+                (["--legacy-routing"] if args.legacy_routing else [])))
         catalog = LMStudioCatalog(settings.lmstudio_url)
         model = catalog.select(settings.model_preference, settings.model_id)
-        client = HermesClient(settings.hermes_url, read_profile_key(settings.profile_home))
+        planner_model = settings.planner_model_id or model.identifier
+        if settings.planner_model_id and planner_model not in catalog.loaded_contexts():
+            raise RuntimeError("Modelo de planejamento não está carregado no LM Studio")
+        from .planner import LMStudioToolPlanner
+        planner = None if getattr(args, "legacy_routing", False) else LMStudioToolPlanner(
+            settings.lmstudio_url, trace=trace)
+        if trace:
+            trace("models", {"conversation": model.identifier, "planner": planner_model,
+                             "adapter": "lmstudio-tools" if planner else "legacy"})
+        # Hermes v0.21.3 ignora o model isolado por padrão na API OpenAI compatível.
+        # O provider explícito faz a seleção por pedido sem alterar o perfil.
+        client = HermesClient(settings.hermes_url, read_profile_key(settings.profile_home),
+                              provider="lmstudio")
         if args.command == "integration":
             _no_tools(settings, client)
             print(client.ask("Responda apenas: OK", model.identifier))
@@ -237,7 +291,8 @@ def main(argv: list[str] | None = None) -> int:
             from .skills.catalog import build_coordinator
             skills = build_coordinator()
             conversation = LuffyConversation(client, SQLiteMemoryStore(), voice=True,
-                                             skills=skills, trace=trace)
+                                             skills=skills, trace=trace, planner=planner,
+                                             planner_model=planner_model)
             labels = {State.LISTENING: "Gravando... pressione Enter para finalizar.",
                       State.TRANSCRIBING: "Transcrevendo...", State.THINKING: "Processando...",
                       State.EXECUTING: "Executando habilidade autorizada...",
@@ -275,7 +330,8 @@ def main(argv: list[str] | None = None) -> int:
         from .sessions import SQLiteSessionStore
         from .skills.catalog import build_coordinator
         conversation = LuffyConversation(client, SQLiteMemoryStore(), skills=build_coordinator(),
-                                         trace=trace)
+                                         trace=trace, planner=planner,
+                                         planner_model=planner_model)
         session_store = SQLiteSessionStore()
         session_id = session_store.current()
         print("Luffy: conversa local. /nova inicia outra conversa; /sair encerra.")

@@ -16,6 +16,14 @@ class HermesTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["payload"]["model"], "google/gemma-4-e2b")
         self.assertEqual(request.call_args.kwargs["key"], "secret")
 
+    def test_explicit_local_provider_selects_requested_model(self):
+        client = HermesClient("http://127.0.0.1:8765/v1", "synthetic", provider="lmstudio")
+        result = {"choices": [{"finish_reason": "stop", "message": {"content": "OK"}}]}
+        with patch("personal_ai.hermes.json_request", return_value=result) as request:
+            self.assertEqual(client.ask("Responda OK", "qwen/qwen3-4b-2507"), "OK")
+        self.assertEqual(request.call_args.kwargs["payload"]["model"], "qwen/qwen3-4b-2507")
+        self.assertEqual(request.call_args.kwargs["payload"]["provider"], "lmstudio")
+
     def test_rejects_failed_turn(self):
         result = {"choices": [{"finish_reason": "error", "message": {"content": ""}}]}
         with patch("personal_ai.hermes.json_request", return_value=result):

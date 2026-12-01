@@ -132,6 +132,16 @@ class ContextualActionTests(unittest.TestCase):
 
 
 class MusicSelectionTests(unittest.TestCase):
+    def test_dotted_initials_search_and_match_same_artist(self):
+        completed = subprocess.CompletedProcess([], 0, json.dumps({"entries": [
+            {"id": "aaaaaaaaaaa", "title": "Paiva - Entrevista", "channel": "Podcast"},
+            {"id": "bbbbbbbbbbb", "title": "MC Paiva - Faixa Oficial",
+             "channel": "MC Paiva"}]}), "")
+        with patch("personal_ai.skills.actions.subprocess.run", return_value=completed) as run:
+            result = search_youtube("M.C. Paiva", Path("C:/yt-dlp.exe"), music=True)
+        self.assertEqual(run.call_args.args[0][-1], "ytsearch10:MC Paiva música")
+        self.assertEqual(result[1], "https://www.youtube.com/watch?v=bbbbbbbbbbb")
+
     def _search(self, entries, *, exclude_ids=()):
         completed = subprocess.CompletedProcess([], 0, json.dumps({"entries": entries}), "")
         events = []

@@ -98,7 +98,9 @@ def resolve_yt_dlp(configured: Path | None) -> Path | None:
 def search_youtube(term: str, executable: Path, timeout: float = 25, *, music: bool = False,
                    exclude_ids=(), trace=None) -> tuple[str, str] | None:
     trace = trace or (lambda event, details: None)
-    query = term if not music or re.search(r"\b(?:musica|clipe|audio|letra)\b", _plain(term)) else term + " música"
+    query_term = _join_initials(term) if music else term
+    query = (query_term if not music or re.search(r"\b(?:musica|clipe|audio|letra)\b",
+                                                  _plain(query_term)) else query_term + " música")
     search = ("ytsearch10:" if music else "ytsearch5:") + query
     trace("music_search", {"term": term, "query": search, "external_config": "ignored"})
     try:
@@ -163,8 +165,14 @@ def _plain(value: str) -> str:
                    if not unicodedata.combining(c))
 
 
+def _join_initials(value: str) -> str:
+    return re.sub(r"\b(?:[a-zA-Z]\.\s*)+[a-zA-Z]\.(?=\s|$)",
+                  lambda match: "".join(re.findall(r"[a-zA-Z]", match.group())), value)
+
+
 def _words(value: str) -> set[str]:
-    return {word for word in re.findall(r"[a-z0-9]+", _plain(value)) if len(word) >= 2}
+    return {word for word in re.findall(r"[a-z0-9]+", _join_initials(_plain(value)))
+            if len(word) >= 2}
 
 
 def youtube_search_page(term: str) -> str:

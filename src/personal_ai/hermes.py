@@ -15,8 +15,8 @@ def read_profile_key(home: Path) -> str:
 
 
 class HermesClient:
-    def __init__(self, base_url: str, key: str):
-        self.base_url, self.key = base_url, key
+    def __init__(self, base_url: str, key: str, *, provider: str | None = None):
+        self.base_url, self.key, self.provider = base_url, key, provider
 
     def ask(self, message: str, model: str = "hermes-agent", *, session_id: str | None = None,
             timeout: int = 180, system_prompt: str | None = None) -> str:
@@ -25,9 +25,11 @@ class HermesClient:
             raise ValueError("Identificador de sessao invalido")
         messages = ([{"role": "system", "content": system_prompt}] if system_prompt else [])
         messages.append({"role": "user", "content": message})
+        payload = {"model": model, "messages": messages, "stream": False}
+        if self.provider:
+            payload["provider"] = self.provider
         result = json_request(f"{self.base_url}/chat/completions", key=self.key,
-                              payload={"model": model, "messages": messages,
-                                       "stream": False}, timeout=timeout,
+                              payload=payload, timeout=timeout,
                               extra_headers={"X-Hermes-Session-Id": session_id} if session_id else None)
         choice = result["choices"][0]
         if choice.get("finish_reason") in ("error", "cancelled"):

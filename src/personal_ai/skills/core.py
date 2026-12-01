@@ -179,7 +179,8 @@ class Coordinator:
                             result.status.value if result.status != Status.SUCCESS else ""),
                             confirmed=confirmed, executed=True)
 
-    def handle(self, message: str, *, semantic=None, contextual: Request | Result | None = None) -> Result | None:
+    def handle(self, message: str, *, semantic=None, contextual: Request | Result | None = None,
+               plan_on_none: bool = False) -> Result | None:
         started = self.clock()
         self.last_request = None
         if self.pending:
@@ -201,8 +202,10 @@ class Coordinator:
         routed = contextual if contextual is not None else self.route(message)
         self.trace("contextual" if contextual is not None else "deterministic",
                    {"decision": repr(routed)})
-        if (semantic is not None and isinstance(routed, Result) and
-                routed.skill_id == "intent.unknown"):
+        if (semantic is not None and (isinstance(routed, Result) and
+                (routed.skill_id == "intent.unknown" or
+                 plan_on_none and routed.reason == "prefix_unresolved") or
+                routed is None and plan_on_none)):
             self.trace("semantic", {"state": "started"})
             routed = semantic(message, self.registry)
             self.trace("semantic", {"decision": repr(routed)})

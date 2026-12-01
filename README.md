@@ -1,4 +1,4 @@
-# Luffy — Personal AI Assistant 0.4.3
+# Luffy — Personal AI Assistant 0.5.0
 
 Luffy e um assistente pessoal local com chat textual, voz manual, identidade, memoria persistente e habilidades autorizadas para tarefas no Windows. Hermes Agent executa a conversa, LM Studio serve o modelo e o audio e processado localmente. As habilidades sao executadas por codigo controlado pelo aplicativo, sem habilitar ferramentas nativas do Hermes.
 
@@ -6,7 +6,7 @@ Luffy e um assistente pessoal local com chat textual, voz manual, identidade, me
 
 - Windows com PowerShell (desenvolvimento testado); a camada Python tambem detecta outros sistemas.
 - Python 3.11 ou superior, Git, Hermes Agent, LM Studio e CLI `lms` no PATH.
-- Modelo local com pelo menos 64.000 tokens de contexto ativo. O padrao procura `gemma-4-e2b` ja instalado; nenhum modelo e baixado automaticamente.
+- Modelo local com pelo menos 64.000 tokens de contexto ativo. `qwen/qwen3-4b-2507` e recomendado para o estagio atual; `google/gemma-4-e2b` continua compativel e e o padrao versionado. Nenhum modelo e baixado automaticamente.
 - Servidor do LM Studio ligado somente em `127.0.0.1:1234`.
 
 Consulte [Hermes Agent](https://github.com/NousResearch/hermes-agent) e [LM Studio CLI](https://lmstudio.ai/docs/cli) para instalar dependencias ausentes. O preparo deste repositorio nunca instala essas ferramentas nem baixa modelos.
@@ -50,11 +50,11 @@ O servidor API do Hermes usa a porta local 8765 e exige chave criada em `data/he
 
 ```powershell
 personal-ai doctor
-python -m pytest -q
+python -m unittest discover -s tests -v
 personal-ai integration
 ```
 
-Se `pytest` ainda nao estiver instalado, os mesmos testes de mock tambem rodam sem dependencias com `$env:PYTHONPATH = '.\src'; python -m unittest discover -s tests -v`. `integration` faz uma requisicao real e exige o gateway do perfil ja iniciado com `personal-ai serve`. Nao e simulado nos testes automatizados. Se o ambiente nao estiver disponivel, o comando falha e informa o erro.
+Os testes automatizados usam `unittest`; sem a instalacao editavel, defina `$env:PYTHONPATH = '.\src'` antes do comando. `integration` faz uma requisicao real e exige o gateway do perfil ja iniciado com `personal-ai serve`. Nao e simulado nos testes automatizados. Se o ambiente nao estiver disponivel, o comando falha e informa o erro.
 
 ## Privacidade e limites
 
@@ -93,7 +93,7 @@ personal-ai voice
 personal-ai start-voice
 ```
 
-No modo de voz, Enter inicia e outro Enter encerra a gravacao; `/nova` abre outra sessao e `/sair` termina o modo. Os modelos sao carregados somente no primeiro uso e reutilizados. Nenhum WAV temporario e gravado no disco. O usuario confirmou manualmente o funcionamento da voz; as habilidades ainda exigem validacao manual de abertura de sites e aplicativos.
+No modo de voz, Enter inicia e outro Enter encerra a gravacao; `/nova` abre outra sessao e `/sair` termina o modo. Os modelos sao carregados somente no primeiro uso e reutilizados. Nenhum WAV temporario e gravado no disco. O usuario confirmou manualmente o funcionamento da voz com Qwen e a abertura de Facebook e YouTube; outras habilidades ainda precisam de validacao manual.
 
 `start-voice` inicia o gateway Hermes no perfil isolado se necessario, espera a API local responder e abre o modo de voz no mesmo terminal. Se ele iniciou o gateway, tenta encerra-lo ao sair. O log de partida fica em `data/voice-gateway.log` e nao deve ser publicado.
 
@@ -171,16 +171,58 @@ Para investigar uma transcricao em tempo real sem gravar um log adicional:
 .\.venv\Scripts\personal-ai.exe start-voice --debug-routing
 ```
 
-O equivalente textual e `.\.venv\Scripts\personal-ai.exe chat --debug-routing`. O launcher continua verificando que as ferramentas nativas do Hermes estao desabilitadas. O metadado antigo da instalacao editavel no ambiente virtual pode mostrar 0.4.0; o proprio modo de diagnostico informa a versao do codigo realmente importado em `src/personal_ai`.
+O equivalente textual e `.\.venv\Scripts\personal-ai.exe chat --debug-routing`. O launcher continua verificando que as ferramentas nativas do Hermes estao desabilitadas. Metadados da instalacao editavel no ambiente virtual podem estar desatualizados; o modo de diagnostico informa a versao do codigo realmente importado em `src/personal_ai`.
 
-`activity list` le apenas data, habilidade, status, duracao, motivo codificado e indicador de confirmacao de `data/luffy/activity.sqlite3`. URLs, termos de busca, titulos, audio, credenciais e texto de conversa nao sao gravados na auditoria. O arquivo e ignorado pelo Git. Testes automatizados usam mocks para abertura de sites, aplicativos e pastas. A validacao manual dessas aberturas permanece necessaria.
+`activity list` le apenas data, habilidade, status, duracao, motivo codificado e indicador de confirmacao de `data/luffy/activity.sqlite3`. URLs, termos de busca, titulos, audio, credenciais e texto de conversa nao sao gravados na auditoria. O arquivo e ignorado pelo Git. Testes automatizados usam mocks para abertura de sites, aplicativos e pastas. Facebook e YouTube foram abertos em teste manual com Qwen; outras aberturas nao foram todas verificadas manualmente.
 
-O LM Studio deve estar ativo em `127.0.0.1:1234` com o modelo configurado carregado e contexto de pelo menos 64.000 tokens antes de iniciar conversa. `start-voice` inicia o gateway Hermes isolado quando necessario, mas nao inicia o LM Studio nem carrega o modelo automaticamente.
+Por padrao, o LM Studio deve estar ativo em `127.0.0.1:1234` com o modelo configurado carregado e contexto de pelo menos 64.000 tokens antes de iniciar conversa. `start-voice` inicia o gateway Hermes isolado quando necessario. As opcoes privadas `auto_start_server` e `auto_load_model`, descritas abaixo, permitem preparar o servidor e carregar um modelo local existente.
 
-Quando o LM Studio estiver parado, execute `lms server start --bind 127.0.0.1 -p 1234`. Consulte `lms ps`; se o Gemma existente nao estiver carregado, use `lms load google/gemma-4-e2b --context-length 65536`. Esse comando reutiliza o modelo instalado e pode pedir confirmacao da CLI. Depois execute `.\.venv\Scripts\personal-ai.exe start-voice` na pasta do projeto.
+Quando o LM Studio estiver parado, execute `lms server start --bind 127.0.0.1 -p 1234`. Consulte `models active` e `lms ps`; se o modelo selecionado nao estiver carregado, use por exemplo `lms load qwen/qwen3-4b-2507 --context-length 65536`. Esse comando reutiliza o modelo instalado e pode pedir confirmacao da CLI. O Gemma continua disponivel para selecao quando carregado com o contexto exigido. Depois execute `.\.venv\Scripts\personal-ai.exe start-voice` na pasta do projeto.
 
-As [rotas da API Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) oferecem toolsets e aprovacoes nativos, mas esta versao conserva `platform_toolsets.api_server: []` e recusa conversas caso `/v1/toolsets` indique ferramentas habilitadas. O registro de habilidades locais e separado do modelo e nao depende de tool calling do Gemma. `python scripts\intent_probe.py` testa classificacoes JSON sinteticas do modelo atual sem executar nenhuma habilidade. O Gemma pode errar a classificacao; o aplicativo recusa as respostas invalidas.
+As [rotas da API Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) oferecem toolsets e aprovacoes nativos, mas o Luffy conserva `platform_toolsets.api_server: []` e recusa conversas caso `/v1/toolsets` indique ferramentas habilitadas. A execução das habilidades locais é independente do modelo; o planejador da 0.5.0 usa tool calling apenas para propor ações. `python scripts\intent_probe.py` testa classificacoes JSON sinteticas do modelo atual sem executar nenhuma habilidade. Qualquer modelo pode errar a classificacao; o aplicativo recusa propostas invalidas.
 
-## Proxima etapa
+## Planejamento local e modelos na 0.5.0
 
-Uma interface grafica futura podera mostrar as aprovacoes, a auditoria e a disponibilidade das habilidades. Nao ha GUI nem agente autonomo em segundo plano na 0.4.3.
+O Luffy usa atalhos determinísticos para pedidos inequívocos. Pedidos restantes passam por um planejador tipado que consulta **somente o LM Studio local**. O modelo pode propor uma habilidade do registro, continuar a conversa pelo Hermes ou pedir esclarecimento. Uma proposta nunca executa por si só: o aplicativo valida alvo e argumentos, aplica o Permission Manager e registra o resultado real. Ferramentas nativas do Hermes continuam desabilitadas. Facebook está no catálogo de sites; dizer apenas “Facebook” pede confirmação da intenção em outro turno.
+
+O Qwen `qwen/qwen3-4b-2507` e recomendado para o estagio atual, apos validacao manual de conversa e habilidades. O padrao versionado continua `google/gemma-4-e2b` para compatibilidade. A selecao particular de conversa e planejamento fica em `data/luffy/models.toml`, ignorado pelo Git. A interface distingue modelos instalados dos carregados. Selecione somente um modelo ja carregado; para conversa, o contexto ativo precisa atingir 65.536 tokens. No Hermes v0.21.3, o campo `model` sozinho e ignorado por padrao na API compativel: o Luffy envia `provider=lmstudio` junto do identificador selecionado. A troca de modelo de conversa cria uma nova sessao local e preserva as anteriores; uma sessao Hermes antiga que tenha uma selecao propria de modelo pode manter essa selecao se for reaberta.
+
+```powershell
+.\.venv\Scripts\personal-ai.exe models list
+.\.venv\Scripts\personal-ai.exe models active
+.\.venv\Scripts\personal-ai.exe models probe google/gemma-4-e2b
+.\.venv\Scripts\personal-ai.exe models select planner google/gemma-4-e2b
+.\.venv\Scripts\personal-ai.exe models select conversation google/gemma-4-e2b
+.\.venv\Scripts\personal-ai.exe start-voice --debug-routing
+```
+
+Para usar o Qwen já instalado e carregado com 65.536 tokens neste computador:
+
+```powershell
+.\.venv\Scripts\personal-ai.exe models probe qwen/qwen3-4b-2507
+.\.venv\Scripts\personal-ai.exe models select conversation qwen/qwen3-4b-2507
+.\.venv\Scripts\personal-ai.exe models select planner qwen/qwen3-4b-2507
+.\.venv\Scripts\personal-ai.exe start-voice --debug-routing
+```
+
+No ambiente de desenvolvimento, as selecoes ja foram feitas; confirme com `models active`. O launcher nao baixa modelos e nao descarrega outros modelos em uso. A [validacao tecnica e manual do Qwen](docs/qwen-validation-0.5.0.md) registra os resultados reais.
+
+O usuario validou manualmente com Qwen: conversa natural por voz, abertura de Facebook e YouTube, pesquisa e abertura de musicas do MC Paiva, interpretacao de pedidos complexos e consulta de informacoes do computador. Isso aprova a versao para o estagio atual de desenvolvimento; as demais habilidades nao foram todas testadas manualmente. O reconhecimento e a sintese de voz permaneceram locais. A avaliacao automatizada de intencoes nao executa habilidades.
+
+`models probe` usa apenas dados sintéticos e informa se uma chamada de ferramenta e um JSON Schema simples foram produzidos corretamente; isso não comprova interpretação segura de pedidos reais. Para comparar o comportamento anterior, use `chat --legacy-routing` ou `start-voice --legacy-routing`.
+
+Neste ambiente de desenvolvimento, o código executado está em 0.5.0, mas os metadados da instalação editável do `.venv` não puderam ser atualizados sem o backend de build `setuptools`. A tentativa local usou `--no-index --no-deps` e não instalou pacotes; o executável existente continua importando o código em `src/personal_ai`. Em uma instalação nova, `python -m pip install -e ".[voice]"` cria os metadados normalmente quando as dependências de build estiverem disponíveis.
+
+O `start-voice` agora verifica o servidor LM Studio e o contexto antes de iniciar o gateway Hermes. Por padrão, ele apenas diagnostica ausência de servidor/modelo. Para permitir inicialização do servidor e carregamento de um **modelo já instalado**, crie ou edite o arquivo privado `data/luffy/models.toml` com:
+
+```toml
+[models]
+auto_start_server = true
+auto_load_model = true
+```
+
+Essas opções não fazem downloads, não descarregam modelos em uso e iniciam o servidor somente em `127.0.0.1`. O gateway Hermes isolado continua sendo iniciado e encerrado pelo launcher quando necessário. O LM Studio deve ser gerenciado pela sua própria CLI se tiver sido iniciado separadamente.
+
+A bateria sem efeitos externos está em `scripts/evaluate_v050.py`. Execute `python scripts/evaluate_v050.py --split dev` e `python scripts/evaluate_v050.py --split final --repeats 2` após instalar o projeto no ambiente virtual. Ela consulta o modelo local, mas nunca chama o executor. A avaliação complementa os testes manuais de voz e navegador.
+
+Uma interface grafica futura podera mostrar as aprovacoes, a auditoria e a disponibilidade das habilidades. Nao ha GUI nem agente autonomo em segundo plano na 0.5.0.

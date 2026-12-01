@@ -37,7 +37,7 @@ _ACTION = re.compile(r"\b(?:abre|abrir|abra|abrisse|abri|inicie|iniciar|inicia|l
                      r"entra|entrar|entre|coloca|colocar|coloque|ponha|toca|toque|procura|"
                      r"pesquisa|mostra|mostrar|consulta|consultar|aumenta|diminui|"
                      r"silencia|muta|define|ajusta|restaura)\b")
-_INFO = re.compile(r"^(?:o que (?:e|significa)|como (?:funciona|eu faco|faco)|me (?:diga|explique) como|"
+_INFO = re.compile(r"^(?:o que (?:e|significa)|para que serve|como (?:funciona|eu faco|faco)|me (?:diga|explique) como|"
                    r"qual (?:e )?a diferenca|voce (?:abriu|ja abriu)|quando (?:voce )?abriu|"
                    r"voce (?:consegue|pode|poderia) (?:me )?(?:explicar|dizer|contar|falar))\b")
 _NEGATION = re.compile(r"\b(?:nao|nunca|jamais)\s+(?:me\s+)?(?:abra|abre|abrir|"
@@ -54,15 +54,30 @@ def _entities(text: str, names: dict[str, str]) -> set[str]:
             if re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", text)}
 
 
-def _clarify() -> Result:
+def _clarify(reason: str = "clarification_needed") -> Result:
     return Result(Status.UNAVAILABLE, "intent.ambiguous",
                   "Encontrei mais de uma interpretação. Qual ação e alvo você quer?",
-                  reason="clarification_needed")
+                  reason=reason)
+
+
+def _split_clauses(raw: str) -> list[str]:
+    """Separa frases sem tratar pontos de siglas soletradas como fim de pedido."""
+    clauses = []
+    start = 0
+    for boundary in re.finditer(r"(?<=[.!?;])\s+", raw):
+        prefix = raw[start:boundary.start()]
+        if (raw[boundary.start() - 1] == "." and
+                re.search(r"(?:\b[^\W\d_]\.\s*){2,}$", prefix)):
+            continue
+        clauses.append(prefix)
+        start = boundary.end()
+    clauses.append(raw[start:])
+    return clauses
 
 
 def _current_clause(raw: str) -> str:
     """Analisa o último trecho que contém uma ação; cumprimentos prévios não viram alvo."""
-    clauses = re.split(r"(?<=[.!?;])\s+", raw)
+    clauses = _split_clauses(raw)
     for clause in reversed(clauses):
         if _ACTION.search(_ascii(clause)):
             return clause
@@ -86,7 +101,7 @@ def make_router(site_names: set[str]):
 
     def route(message: str) -> Request | Result | None:
         raw = message.strip()
-        clauses = re.split(r"(?<=[.!?;])\s+", raw)
+        clauses = _split_clauses(raw)
         full = re.sub(r"\s+", " ", re.sub(r"[.,!?;:]+", " ", _ascii(raw))).strip()
         plain = re.sub(r"\s+", " ", re.sub(r"[.,!?;:]+", " ",
                                              _ascii(_current_clause(raw)))).strip()
@@ -133,7 +148,7 @@ def make_router(site_names: set[str]):
         after = plain[action.end():].strip()
         if not (_direct_request(prefix) or (verb == "abri" and "voce" in prefix
                                             and re.search(r"\b(?:pra|para) mim\b", after))):
-            return _clarify()
+            return _clarify("prefix_unresolved")
         if verb == "abri" and not re.search(r"\b(?:pra|para) mim\b", after):
             return None
         if re.search(r"\b(?:ou|e)\b", after) and sum(len(_entities(after, d)) for d in

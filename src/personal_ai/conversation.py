@@ -1,10 +1,15 @@
 """Orquestra identidade e memoria explicita nos modos textual e de voz."""
 import json
 import re
+import time
+from collections import OrderedDict
 
 from .identity import load_identity, system_prompt
 from .memory import SQLiteMemoryStore, normalize_key
 from .skills.context import SessionActionContexts
+from .skills.core import Request, Result, Status
+from .skills.intent import APP_NAMES, FOLDER_NAMES, _ascii
+from .planner import PlanningInput
 
 
 _NAME = r"(?:(?:luffy|lufi)[,! ]+)?"
@@ -46,9 +51,23 @@ def _public_answer(value: str) -> str:
     return value.strip() or "Não executei nenhuma ação. Pode reformular o pedido?"
 
 
+def _isolated_site(message: str, sites: set[str]) -> Request | None:
+    """Uma entidade sozinha pede confirmação de intenção, sem executar."""
+    words = re.findall(r"[a-z0-9]+", _ascii(message))
+    words = [word for word in words if word not in {"luffy", "lufi", "mano", "cara", "ei", "ola"}]
+    if words and len(set(words)) == 1 and words[0] in sites:
+        return Request("site.known", {"site": words[0]})
+    if words and len(set(words)) == 1 and words[0] in APP_NAMES:
+        return Request("app.open", {"app": APP_NAMES[words[0]]})
+    if words and len(set(words)) == 1 and words[0] in FOLDER_NAMES:
+        return Request("folder.open", {"folder": FOLDER_NAMES[words[0]]})
+    return None
+
+
 class LuffyConversation:
     def __init__(self, hermes, memory: SQLiteMemoryStore, *, identity: str | None = None,
-                 voice: bool = False, skills=None, trace=None):
+                 voice: bool = False, skills=None, trace=None, planner=None,
+                 planner_model: str | None = None):
         self.hermes = hermes
         self.memory = memory
         self.identity = identity if identity is not None else load_identity()
@@ -61,18 +80,52 @@ class LuffyConversation:
         self.last_skill_result = None
         self.pending = None
         self.action_context = SessionActionContexts()
+        self.planner = planner
+        self.planner_model = planner_model
+        self.intent_pending: OrderedDict[str, tuple[Request, float]] = OrderedDict()
+        self.skill_pending_session: str | None = None
 
     def ask(self, message: str, model: str, *, session_id: str | None = None,
             timeout: int = 180) -> str:
+        started = time.monotonic()
+        try:
+            return self._ask_impl(message, model, session_id=session_id, timeout=timeout)
+        finally:
+            self.trace("turn_time", {"elapsed_ms": int((time.monotonic() - started) * 1000)})
+
+    def _ask_impl(self, message: str, model: str, *, session_id: str | None = None,
+                  timeout: int = 180) -> str:
         message = message.strip()
         self.trace("transcript", {"text": message, "mode": "voice" if self.voice else "text"})
         if not message:
             return ""
         action_session = session_id or "__default__"
+        for old_session, (_, deadline) in list(self.intent_pending.items()):
+            if time.monotonic() > deadline:
+                self.intent_pending.pop(old_session, None)
+        pending_intent = self.intent_pending.pop(action_session, None)
+        if pending_intent and time.monotonic() <= pending_intent[1]:
+            answer = _ascii(message).strip(" .!?")
+            if answer in {"sim", "sim pode abrir", "sim abre", "pode", "pode abrir",
+                          "isso", "isso mesmo", "confirmo", "quero"}:
+                self.last_skill_result = self.skills.handle(message, contextual=pending_intent[0])
+                if self.skills.last_request is not None:
+                    self.action_context.record(action_session, self.skills.last_request,
+                                               self.last_skill_result, message)
+                return self.last_skill_result.message
+            if answer in {"nao", "nao quero", "cancela", "cancelar"}:
+                self.action_context.clear(action_session)
+                return "Certo, não vou abrir."
         lowered = message.casefold().strip(" .!?")
         lowered = re.sub(r"^(?:luffy|lufi)[,! ]+", "", lowered)
+        if self.skills is not None and self.skills.pending and \
+                self.skill_pending_session not in (None, action_session):
+            self.skills.pending = None
+            self.skill_pending_session = None
+            self.trace("confirmation", {"state": "cancelled_on_session_change"})
         if self.skills is not None and self.skills.pending:
             self.last_skill_result = self.skills.handle(message)
+            self.skill_pending_session = None
             if self.skills.last_request is not None:
                 previous = self.action_context.get(action_session)
                 self.action_context.record(action_session, self.skills.last_request,
@@ -134,17 +187,45 @@ class LuffyConversation:
             return f"O modelo configurado nesta conversa é {model}."
         if self.skills is not None:
             from .skills.semantic import classify
+            if self.planner is not None:
+                isolated = _isolated_site(message, getattr(self.skills, "site_names", set()))
+                if isolated:
+                    self.intent_pending[action_session] = (isolated, time.monotonic() + 90)
+                    self.intent_pending.move_to_end(action_session)
+                    while len(self.intent_pending) > 8:
+                        self.intent_pending.popitem(last=False)
+                    target = next(iter(isolated.args.values()))
+                    self.trace("intent_clarification", {"skill": isolated.skill_id,
+                                                        "target": target})
+                    return f"Quer que eu abra {target}?"
             previous = self.action_context.get(action_session)
             contextual = self.action_context.resolve(
                 message, action_session, site_names=getattr(self.skills, "site_names", set()))
             if contextual is not None:
                 self.trace("action_context", {"previous": repr(previous),
                                                "resolution": repr(contextual)})
-            self.last_skill_result = self.skills.handle(
-                message, semantic=lambda text, registry: classify(
+            if self.planner is not None:
+                def semantic(text, registry):
+                    proposal = self.planner.plan(PlanningInput(
+                        text, self.planner_model or model, registry,
+                        frozenset(getattr(self.skills, "site_names", set())), previous))
+                    if proposal.decision == "action" and proposal.request is not None:
+                        return proposal.request
+                    if proposal.decision == "conversation":
+                        return None
+                    return Result(Status.UNAVAILABLE, "intent.ambiguous",
+                                  proposal.question or "Pode reformular o pedido?",
+                                  reason=proposal.reason or "clarification_required")
+            else:
+                semantic = lambda text, registry: classify(
                     text, model, self.hermes, registry,
                     getattr(self.skills, "site_names", set()), timeout=min(timeout, 35),
-                    trace=self.trace), contextual=contextual)
+                    trace=self.trace)
+            self.last_skill_result = self.skills.handle(
+                message, semantic=semantic, contextual=contextual,
+                plan_on_none=self.planner is not None)
+            if self.last_skill_result is not None and self.last_skill_result.status == Status.PENDING:
+                self.skill_pending_session = action_session
             if self.last_skill_result is not None:
                 if self.skills.last_request is not None:
                     self.action_context.record(action_session, self.skills.last_request,

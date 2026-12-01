@@ -1,6 +1,7 @@
 """Preparacao idempotente do perfil Hermes dentro da area privada do projeto."""
 import os
 from pathlib import Path
+import re
 import secrets
 import shutil
 
@@ -45,8 +46,16 @@ def prepare(settings: Settings, catalog: LMStudioCatalog | None = None) -> tuple
                 "  api_server: []\n")
     if not config.exists():
         config.write_text(expected, encoding="utf-8")
-    elif config.read_text(encoding="utf-8") != expected:
-        raise RuntimeError("Perfil existente difere da configuracao esperada; revise data/hermes/profiles antes de prosseguir")
+    else:
+        existing = config.read_text(encoding="utf-8")
+        match = re.search(r"(?m)^  default: '([^'\n]+)'$", existing)
+        # A seleção por pedido não precisa reescrever o perfil ou suas sessões.
+        previous_default = match.group(1) if match else ""
+        compatible = expected.replace(f"  default: '{model.identifier}'",
+                                      f"  default: '{previous_default}'")
+        if (not re.fullmatch(r"[A-Za-z0-9._/-]+", previous_default) or
+                existing != compatible):
+            raise RuntimeError("Perfil existente difere da configuracao esperada; revise data/hermes/profiles antes de prosseguir")
     soul = home / "SOUL.md"
     if not soul.exists():
         soul.write_text(SOUL, encoding="utf-8")

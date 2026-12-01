@@ -45,6 +45,15 @@ class NaturalIntentTests(unittest.TestCase):
             with self.subTest(phrase=phrase):
                 self.assertEqual(self.route(phrase), expected)
 
+    def test_initials_inside_artist_name_are_not_sentence_boundaries(self):
+        for phrase in ("Toca M.C. Paiva.", "Coloca uma música do M.C. Paiva.",
+                       "Oi. Toca M.C. Paiva."):
+            with self.subTest(phrase=phrase):
+                self.assertEqual(self.route(phrase),
+                                 Request("music.youtube", {"term": "M.C. Paiva"}))
+        self.assertEqual(self.route("Oi. Abre o YouTube."),
+                         Request("site.known", {"site": "youtube"}))
+
     def test_informative_negative_quoted_and_ambiguous_requests(self):
         for phrase in ("O que é o YouTube?", "Como funciona o YouTube?",
                        "Você abriu o YouTube anteriormente?", "Não abra o YouTube.",
