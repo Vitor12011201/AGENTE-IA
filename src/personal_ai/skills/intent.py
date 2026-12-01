@@ -96,6 +96,20 @@ def _direct_request(prefix: str) -> bool:
                           r"seria possivel|poderia|consegue)\b", prefix))
 
 
+def has_second_goal(message: str, routed: Request) -> bool:
+    """Um alvo seguido de outra oração substancial precisa de planejamento conjunto."""
+    if routed.skill_id not in {"site.known", "app.open", "folder.open"}:
+        return False
+    target = _ascii(str(next(iter(routed.args.values()), "")))
+    normalized = _ascii(message)
+    match = re.search(r"(?<!\w)" + re.escape(target) + r"(?!\w)", normalized)
+    if not match:
+        return False
+    tail = normalized[match.end():]
+    second = re.search(r"\be\s+(.+)", tail)
+    return bool(second and len(re.findall(r"\w+", second.group(1))) >= 3)
+
+
 def make_router(site_names: set[str]):
     sites = {_ascii(name): name for name in site_names}
 

@@ -12,6 +12,11 @@ base_url = "http://127.0.0.1:8765/v1"
 profile_name = "personal-ai"
 api_port = 8765
 
+[web]
+enabled = false
+timeout_seconds = 8
+max_response_bytes = 300000
+
 [audio]
 input_device = -1
 output_device = -1

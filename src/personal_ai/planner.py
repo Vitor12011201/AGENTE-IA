@@ -9,15 +9,17 @@ from .http import LocalAPIError, json_request
 from .skills.core import Permission, PermissionManager, Registry, Request
 from .skills.context import ActionContext, _video_id
 from .skills.intent import APP_NAMES, FOLDER_NAMES, _INFO, _NEGATION, _ascii, _entities
+from .web import ResearchRequest, safe_public_query
 
 
 @dataclass(frozen=True)
 class Plan:
-    decision: str  # action, conversation, clarify
+    decision: str  # action, research, conversation, clarify
     request: Request | None = None
     question: str = ""
     reason: str = ""
     latency_ms: int = 0
+    research: ResearchRequest | None = None
 
 
 @dataclass(frozen=True)
@@ -27,6 +29,8 @@ class PlanningInput:
     registry: Registry
     sites: frozenset[str]
     previous: ActionContext | None = None
+    web_enabled: bool = False
+    previous_research: ResearchRequest | None = None
 
 
 class IntentPlanner(Protocol):
@@ -117,21 +121,24 @@ class LMStudioToolPlanner:
 
         def finish(plan: Plan) -> Plan:
             elapsed = int((time.monotonic() - started) * 1000)
-            result = Plan(plan.decision, plan.request, plan.question, plan.reason, elapsed)
+            result = Plan(plan.decision, plan.request, plan.question, plan.reason,
+                          elapsed, plan.research)
             self.trace("planner", {"adapter": "lmstudio-tools", "model": request.model,
                                    "decision": result.decision, "reason": result.reason,
                                    "skill": result.request.skill_id if result.request else None,
+                                   "topic": result.research.topic if result.research else None,
                                    "latency_ms": elapsed})
             return result
 
         normalized = re.sub(r"\s+", " ", re.sub(r"[.,!?;:]+", " ",
                                                _ascii(request.message))).strip()
         if (_INFO.match(normalized) or _NEGATION.search(normalized) or
+                re.search(r"\bnao\s+(?:pesquise|busque|procure)\b", normalized) or
                 normalized.startswith("nao quero que ")):
             return finish(Plan("conversation", reason="explicit_non_action"))
 
         specs = _specs(request.registry, request.sites)
-        if not specs:
+        if not specs and not request.web_enabled:
             return finish(_clarify("no_available_skills"))
         offered = {skill_id for skill_id, _ in specs.values()}
         unavailable = [skill.identifier for skill in request.registry.list()
@@ -140,6 +147,21 @@ class LMStudioToolPlanner:
         blocked = [skill.identifier for skill in request.registry.list()
                    if PermissionManager().decision(skill) == Permission.BLOCKED]
         tools = [spec for _, spec in specs.values()]
+        if request.web_enabled:
+            tools.append({"type": "function", "function": {
+                "name": "research_public_web",
+                "description": ("Proponha pesquisa publica para fatos atuais, noticias, previsao, "
+                                "cotacao, versao atual ou pesquisa explicita. Nao executa "
+                                "habilidades locais. Nao envie dados privados."),
+                "parameters": {"type": "object", "properties": {
+                    "query": {"type": "string"},
+                    "topic": {"type": "string", "enum": ["general", "news", "sports",
+                                                       "finance", "weather", "software"],
+                              "description": ("finance=cotacao Bitcoin; weather=previsao em cidade; "
+                                              "software=versao atual do Python; news=noticias "
+                                              "recentes; sports=resultado ou placar recente de jogo; "
+                                              "general=pesquisa geral")}},
+                    "required": ["query", "topic"], "additionalProperties": False}}})
         tools.append({"type": "function", "function": {
             "name": "request_clarification",
             "description": "Peça uma explicação curta se o pedido atual for ambíguo. Não executa ação.",
@@ -166,10 +188,22 @@ class LMStudioToolPlanner:
                    ". Bloqueadas: " + (", ".join(sorted(blocked)) or "nenhuma") +
                    ". Terminal arbitrário, exclusões, instalações e serviços pagos não existem "
                    "como ferramentas desta integração.")
+        if request.web_enabled:
+            prompt += (" Use research_public_web para fatos atuais ou pesquisa explicita. "
+                       "O topico indica a INTENCAO, nao apenas o assunto: noticias sobre "
+                       "Bitcoin usam news; preco ou cotacao de Bitcoin usam finance. "
+                       "Noticias de clubes usam news; resultado ou placar usam sports. "
+                       "Conhecimento estavel continua conversa. Nunca pesquise memorias, "
+                       "arquivos, credenciais ou dados privados. Pesquisa nao abre navegador. "
+                       "Se abrir um site for apenas um meio para obter uma resposta atual, "
+                       "proponha pesquisa em vez de abertura. Se o usuario pedir duas metas "
+                       "independentes e nao estiver claro qual priorizar, peca esclarecimento.")
         payload = {"model": request.model, "messages": [
             {"role": "system", "content": prompt},
             {"role": "user", "content": json.dumps(
-                {"message": request.message, "last_action": previous}, ensure_ascii=False)}],
+                {"message": request.message, "last_action": previous,
+                 "last_research": (request.previous_research.__dict__
+                                   if request.previous_research else None)}, ensure_ascii=False)}],
                    "tools": tools, "tool_choice": "auto", "temperature": 0,
                    "max_tokens": 512, "stream": False}
         try:
@@ -195,6 +229,48 @@ class LMStudioToolPlanner:
                     return finish(_clarify("invalid_clarification"))
                 return finish(Plan("clarify", question=question.strip()[:180],
                                    reason="model_requested_clarification"))
+            if name == "research_public_web" and request.web_enabled:
+                if (not safe_public_query(request.message) or
+                        set(args) != {"query", "topic"} or
+                        not isinstance(args["query"], str) or
+                        args["topic"] not in {"general", "news", "sports", "finance", "weather", "software"} or
+                        not safe_public_query(args["query"])):
+                    return finish(_clarify("invalid_research_query"))
+                query = args["query"].strip()
+                topic = args["topic"]
+                # Corrige apenas a categoria da fonte: noticia sobre um clube nao e
+                # automaticamente uma pergunta sobre o placar da ultima partida.
+                words = _ascii(request.message)
+                asks_news = bool(re.search(r"\b(?:noticias|novidades|manchetes)\b", words))
+                asks_price = bool(re.search(
+                    r"\b(?:preco|cotacao|valor|quanto custa|quanto esta)\b", words))
+                asks_result = bool(re.search(
+                    r"\b(?:placar|resultado|ultima? partida|ultimo jogo|quem ganhou|"
+                    r"quem venceu)\b", words))
+                if topic == "sports" and asks_news and not asks_result:
+                    topic = "news"
+                elif topic == "news" and asks_result and not asks_news:
+                    topic = "sports"
+                elif topic == "finance" and asks_news:
+                    topic = "news"
+                elif topic == "news" and asks_price and not asks_news:
+                    topic = "finance"
+                current = set(re.findall(r"[a-z0-9]{4,}", _ascii(request.message)))
+                proposed = set(re.findall(r"[a-z0-9]{4,}", _ascii(query)))
+                prior = (set(re.findall(r"[a-z0-9]{4,}",
+                                        _ascii(request.previous_research.query)))
+                         if request.previous_research else set())
+                current_finance = bool(re.search(r"\b(?:btc|bitcoin)\b", _ascii(request.message)))
+                proposed_finance = bool(re.search(r"\b(?:btc|bitcoin)\b", _ascii(query)))
+                finance_alias = topic == "finance" and current_finance and proposed_finance
+                if not (current & proposed or prior & proposed or finance_alias):
+                    return finish(_clarify("ungrounded_research_query"))
+                temporal = _ascii(request.message)
+                when = ("tomorrow" if "amanha" in temporal else
+                        "now" if topic == "weather" and "agora" in temporal else
+                        "today" if "hoje" in temporal else "")
+                return finish(Plan("research", reason="current_information_requested",
+                                   research=ResearchRequest(query, topic, when)))
             if name not in specs:
                 return finish(_clarify("unknown_tool"))
             skill_id = specs[name][0]

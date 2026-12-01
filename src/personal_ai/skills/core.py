@@ -7,6 +7,7 @@ import time
 from typing import Callable
 
 from ..config import ROOT
+from ..web import ResearchRequest
 
 
 class Permission(str, Enum):
@@ -180,7 +181,8 @@ class Coordinator:
                             confirmed=confirmed, executed=True)
 
     def handle(self, message: str, *, semantic=None, contextual: Request | Result | None = None,
-               plan_on_none: bool = False) -> Result | None:
+               plan_on_none: bool = False,
+               review_action=None) -> Result | ResearchRequest | None:
         started = self.clock()
         self.last_request = None
         if self.pending:
@@ -202,16 +204,22 @@ class Coordinator:
         routed = contextual if contextual is not None else self.route(message)
         self.trace("contextual" if contextual is not None else "deterministic",
                    {"decision": repr(routed)})
-        if (semantic is not None and (isinstance(routed, Result) and
-                (routed.skill_id == "intent.unknown" or
-                 plan_on_none and routed.reason == "prefix_unresolved") or
-                routed is None and plan_on_none)):
+        should_plan = (
+            isinstance(routed, Request) and review_action is not None and review_action(routed)
+            or isinstance(routed, Result) and (
+                routed.skill_id == "intent.unknown"
+                or plan_on_none and routed.reason == "prefix_unresolved")
+            or routed is None and plan_on_none)
+        if semantic is not None and should_plan:
             self.trace("semantic", {"state": "started"})
             routed = semantic(message, self.registry)
             self.trace("semantic", {"decision": repr(routed)})
         if routed is None:
             self.trace("conventional_chat", {"reason": "no_action_intent"})
             return None
+        if isinstance(routed, ResearchRequest):
+            self.trace("research_selected", {"topic": routed.topic})
+            return routed
         if isinstance(routed, Result):
             self.trace("action_unresolved", {"skill": routed.skill_id,
                                              "reason": routed.reason})

@@ -67,6 +67,16 @@ def _parser():
     permissions.add_subparsers(dest="operation", required=True).add_parser("list")
     activity = commands.add_parser("activity", help="Auditoria local sem parametros privados")
     activity.add_subparsers(dest="operation", required=True).add_parser("list")
+    web = commands.add_parser("web", help="Pesquisa publica externa (preferencia privada)")
+    web_ops = web.add_subparsers(dest="operation", required=True)
+    for name in ("status", "enable", "disable"):
+        web_ops.add_parser(name)
+    voice_model = commands.add_parser("voice-model", help="Seleção privada do STT local")
+    voice_ops = voice_model.add_subparsers(dest="operation", required=True)
+    voice_ops.add_parser("active")
+    voice_ops.add_parser("download-small-pt-br")
+    selected_voice = voice_ops.add_parser("select")
+    selected_voice.add_argument("model", choices=("base", "whisper-small-pt-br"))
     return parser
 
 
@@ -180,6 +190,12 @@ def main(argv: list[str] | None = None) -> int:
                           "conversation": conversation.__file__, "intent": intent.__file__})
     try:
         settings = load_settings()
+        if args.command == "web":
+            from .web_config import load_web_settings, set_web_enabled
+            if args.operation != "status":
+                set_web_enabled(args.operation == "enable")
+            print("Pesquisa externa: " + ("habilitada" if load_web_settings().enabled else "desabilitada"))
+            return 0
         if args.command == "models":
             catalog = LMStudioCatalog(settings.lmstudio_url)
             ids, loaded = catalog.available_ids(), catalog.loaded_contexts()
@@ -212,6 +228,22 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command in ("identity", "memory", "sessions", "skills", "permissions", "activity"):
             return _manage(args)
+        if args.command == "voice-model":
+            from dataclasses import replace
+            from .voice_config import load_audio_settings, set_stt_model
+            if args.operation == "select":
+                set_stt_model(args.model)
+            elif args.operation == "download-small-pt-br":
+                from .voice_download import download_small_ptbr
+                print("EtMmohammedHafsati/pt__RodrigoFardin__whisper-small-pt-br__int8, "
+                      "Apache-2.0, 249,3 MB, revisão d2e41f57; tokenizer do Base local.")
+                if input("Digite BAIXAR para autorizar este download: ").strip() != "BAIXAR":
+                    raise RuntimeError("Download cancelado")
+                download_small_ptbr(replace(load_audio_settings(), stt_model="whisper-small-pt-br"))
+            audio_settings = load_audio_settings()
+            print(f"STT local: {audio_settings.stt_model} | {audio_settings.stt_device} | "
+                  f"{audio_settings.stt_compute_type} | idioma {audio_settings.stt_language}")
+            return 0
         if args.command == "doctor":
             print("\n".join(diagnose(settings)))
             return 0
@@ -258,6 +290,14 @@ def main(argv: list[str] | None = None) -> int:
         if settings.planner_model_id and planner_model not in catalog.loaded_contexts():
             raise RuntimeError("Modelo de planejamento não está carregado no LM Studio")
         from .planner import LMStudioToolPlanner
+        from .web import LMStudioWebSynthesizer, PublicResearchProvider, SafeWebClient, WebResearch
+        from .web_config import load_web_settings
+        web_settings = load_web_settings()
+        web = WebResearch(PublicResearchProvider(SafeWebClient(
+            timeout=web_settings.timeout_seconds,
+            max_bytes=web_settings.max_response_bytes), trace=trace),
+            enabled=web_settings.enabled, trace=trace)
+        web_synthesizer = LMStudioWebSynthesizer(settings.lmstudio_url)
         planner = None if getattr(args, "legacy_routing", False) else LMStudioToolPlanner(
             settings.lmstudio_url, trace=trace)
         if trace:
@@ -275,10 +315,10 @@ def main(argv: list[str] | None = None) -> int:
             from .audio import SoundDevicePlayer, SoundDeviceRecorder
             from .speech import FasterWhisperSTT, PiperTTS
             from .voice import State, VoiceConversation
-            from .voice_config import load_audio_settings
+            from .voice_config import load_audio_settings, stt_required_files
             audio_settings = load_audio_settings()
             if (not all((audio_settings.stt_path / name).is_file() for name in
-                        ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt"))
+                        stt_required_files(audio_settings.stt_model))
                     or not audio_settings.voice_path.is_file()
                     or not audio_settings.voice_path.with_suffix(".onnx.json").is_file()):
                 raise RuntimeError("Modelos de audio ausentes; execute 'personal-ai voice-resources'")
@@ -292,7 +332,12 @@ def main(argv: list[str] | None = None) -> int:
             skills = build_coordinator()
             conversation = LuffyConversation(client, SQLiteMemoryStore(), voice=True,
                                              skills=skills, trace=trace, planner=planner,
-                                             planner_model=planner_model)
+                                             planner_model=planner_model, web=web,
+                                             web_synthesizer=web_synthesizer,
+                                             on_progress=print,
+                                             on_sources=lambda sources: print("Fontes:\n" + "\n".join(
+                                                 f"[{s.identifier}] {s.title}: {s.url} "
+                                                 f"(consulta: {s.retrieved_at})" for s in sources)))
             labels = {State.LISTENING: "Gravando... pressione Enter para finalizar.",
                       State.TRANSCRIBING: "Transcrevendo...", State.THINKING: "Processando...",
                       State.EXECUTING: "Executando habilidade autorizada...",
@@ -331,7 +376,9 @@ def main(argv: list[str] | None = None) -> int:
         from .skills.catalog import build_coordinator
         conversation = LuffyConversation(client, SQLiteMemoryStore(), skills=build_coordinator(),
                                          trace=trace, planner=planner,
-                                         planner_model=planner_model)
+                                         planner_model=planner_model, web=web,
+                                         web_synthesizer=web_synthesizer,
+                                         on_progress=print)
         session_store = SQLiteSessionStore()
         session_id = session_store.current()
         print("Luffy: conversa local. /nova inicia outra conversa; /sair encerra.")

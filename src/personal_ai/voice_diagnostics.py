@@ -4,14 +4,18 @@ from importlib import import_module
 import platform
 
 from .audio import _sounddevice, list_devices
+from .voice_config import stt_required_files
 
 
 def voice_resources(settings) -> list[str]:
     return [
-        f"STT: {settings.stt_path} ({'pronto' if all((settings.stt_path / name).is_file() for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt')) else 'ausente'})",
+        f"STT: {settings.stt_path} ({'pronto' if all((settings.stt_path / name).is_file() for name in stt_required_files(settings.stt_model)) else 'ausente'})",
         f"TTS: {settings.voice_path} ({'pronto' if settings.voice_path.is_file() and settings.voice_path.with_suffix('.onnx.json').is_file() else 'ausente'})",
         "STT base multilingue: Systran/faster-whisper-base, licenca MIT, cerca de 148 MB; copie config.json, model.bin, tokenizer.json e vocabulary.txt para data/voice-models/stt/base.",
         "Origem STT: https://huggingface.co/Systran/faster-whisper-base/tree/main",
+        "STT Small PT-BR INT8: conversão de EtMmohammedHafsati, Apache-2.0, 249,3 MB; "
+        "baixe com 'personal-ai voice-model download-small-pt-br'.",
+        "Origem da conversão: https://huggingface.co/EtMmohammedHafsati/pt__RodrigoFardin__whisper-small-pt-br__int8",
         "TTS pt_BR-faber-medium: rhasspy/piper-voices, dataset CC0, cerca de 63.3 MB; copie .onnx e .onnx.json para data/voice-models/tts/.",
         "Origem TTS: https://huggingface.co/rhasspy/piper-voices/tree/main/pt/pt_BR/faber/medium",
         "Nenhum download é feito por este comando.",

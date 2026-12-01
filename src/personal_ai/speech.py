@@ -5,6 +5,7 @@ from typing import Protocol
 import wave
 
 from .audio import AudioClip
+from .voice_config import stt_required_files
 
 
 class Transcriber(Protocol):
@@ -31,7 +32,7 @@ class FasterWhisperSTT:
     def transcribe(self, clip: AudioClip) -> str:
         if clip.empty:
             return ""
-        required = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
+        required = stt_required_files(self.settings.stt_model)
         if not all((self.settings.stt_path / name).is_file() for name in required):
             raise RuntimeError("Modelo STT local ausente; execute voice-resources")
         try:
@@ -47,8 +48,10 @@ class FasterWhisperSTT:
                 count = round(len(samples) * 16000 / clip.sample_rate)
                 samples = np.interp(np.arange(count) * clip.sample_rate / 16000,
                                     np.arange(len(samples)), samples).astype(np.float32)
-            segments, _ = self._model.transcribe(samples, language=self.settings.stt_language,
-                                                  vad_filter=True)
+            options = {"language": self.settings.stt_language, "vad_filter": True}
+            if self.settings.stt_model == "whisper-small-pt-br" and self.settings.stt_initial_prompt:
+                options["initial_prompt"] = self.settings.stt_initial_prompt
+            segments, _ = self._model.transcribe(samples, **options)
             return " ".join(segment.text.strip() for segment in segments).strip()
         except (ImportError, OSError) as exc:
             raise RuntimeError("Faster-Whisper indisponivel neste Python") from exc

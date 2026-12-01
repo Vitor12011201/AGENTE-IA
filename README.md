@@ -1,6 +1,12 @@
-# Luffy — Personal AI Assistant 0.5.0
+# Luffy — Personal AI Assistant 0.6.0 (desenvolvimento)
 
 Luffy e um assistente pessoal local com chat textual, voz manual, identidade, memoria persistente e habilidades autorizadas para tarefas no Windows. Hermes Agent executa a conversa, LM Studio serve o modelo e o audio e processado localmente. As habilidades sao executadas por codigo controlado pelo aplicativo, sem habilitar ferramentas nativas do Hermes.
+
+A v0.6.0 acrescenta pesquisa publica opcional: o planejador local distingue perguntas atuais de conversa e habilidades; a aplicacao consulta fontes publicas delimitadas, responde diretamente a dados estruturados simples ou pede uma sintese ao modelo local, e valida os identificadores das fontes. A pesquisa externa fica **desabilitada por padrao**. Ative-a somente se desejar enviar termos publicos de consulta aos provedores descritos abaixo.
+
+Na estabilizacao mais recente, a sintese web usa a API REST local do LM Studio com raciocinio desligado, ate tres fontes e limite de 25 segundos. Hermes continua responsavel pela conversa e pelas sessoes. Perguntas sobre o ultimo jogo podem mostrar o ultimo resultado **em casa** listado pelo TheSportsDB; isso nao comprova qual foi a ultima partida geral. Falhas de sintese mostram apenas titulos e links recuperados, sem conclusao inventada. A avaliacao com Qwen3.5-9B e a nova validacao manual por voz estao documentadas em [arquitetura e validacao](docs/web-intelligence-0.6.0.md).
+
+**Estado da validação:** após as correções, o usuário testou manualmente a v0.6.0 com Qwen3.5-9B e Whisper Small PT-BR e a considerou suficientemente funcional para continuar o desenvolvimento. Isso não equivale a validar todas as habilidades, fontes ou condições de rede. A versão ainda não foi publicada; veja as limitações em [arquitetura e validação](docs/web-intelligence-0.6.0.md).
 
 ## Requisitos
 
@@ -73,6 +79,8 @@ Antes de preparar arquivos para um commit, confira `git rev-parse --show-topleve
 ## Voz local opcional
 
 O modo de voz usa `sounddevice` para entrada e saida, `faster-whisper` com CPU/INT8 para STT e `piper-tts` para TTS. Esses pacotes nao sao importados pelo chat textual. O comando `voice` so inicia quando os modelos locais ja existem. A gravacao fica em memoria e dura no maximo 30 segundos; Enter encerra antes. O microfone fecha antes da inferencia e da reproducao. `X-Hermes-Session-Id` continua a conversa atual, inclusive apos reiniciar o aplicativo.
+
+O aplicativo aceita uma conversão local opcional do Whisper Small PT-BR para comparação, sem substituir o Base padrão. O usuário a utilizou na validação manual da v0.6.0; ela permanece uma alternativa **experimental**, sem comparação controlada de precisão com o Base. `voice-model download-small-pt-br` apresenta origem, licença e tamanho antes de pedir autorização no terminal; `voice-model active` mostra a seleção privada. `voice-model select whisper-small-pt-br` e `voice-model select base` alternam os modelos após instalação. A escolha fica em `data/luffy/voice.toml`, ignorado pelo Git, e só entra em vigor ao reiniciar o modo de voz. O modelo novo usa CPU, INT8 e idioma `pt`; o `initial_prompt` opcional também fica nesse arquivo. Consulte [procedência, limitações e comparação manual](docs/stt-comparison.md).
 
 **Instalacao opcional, apenas com autorizacao para baixar pacotes:** crie e ative `.venv` como acima, depois execute `python -m pip install -e ".[voice]"`. Neste computador com Python 3.14.4, sounddevice 0.5.6, Faster-Whisper 1.2.1, NumPy 2.5.5, CTranslate2 4.9.1 e ONNX Runtime 1.32.0 foram importados e os modelos locais carregados. O motor Piper e GPL-3.0-or-later; confira as implicacoes dessa dependencia antes de distribuir um aplicativo empacotado.
 
@@ -177,7 +185,7 @@ O equivalente textual e `.\.venv\Scripts\personal-ai.exe chat --debug-routing`. 
 
 Por padrao, o LM Studio deve estar ativo em `127.0.0.1:1234` com o modelo configurado carregado e contexto de pelo menos 64.000 tokens antes de iniciar conversa. `start-voice` inicia o gateway Hermes isolado quando necessario. As opcoes privadas `auto_start_server` e `auto_load_model`, descritas abaixo, permitem preparar o servidor e carregar um modelo local existente.
 
-Quando o LM Studio estiver parado, execute `lms server start --bind 127.0.0.1 -p 1234`. Consulte `models active` e `lms ps`; se o modelo selecionado nao estiver carregado, use por exemplo `lms load qwen/qwen3-4b-2507 --context-length 65536`. Esse comando reutiliza o modelo instalado e pode pedir confirmacao da CLI. O Gemma continua disponivel para selecao quando carregado com o contexto exigido. Depois execute `.\.venv\Scripts\personal-ai.exe start-voice` na pasta do projeto.
+Quando o LM Studio estiver parado, execute `lms server start --bind 127.0.0.1 -p 1234`. Consulte `models active` e `lms ps`; se o modelo selecionado nao estiver carregado, use por exemplo `lms load qwen/qwen3.5-9b --context-length 65536`, desde que ele ja esteja instalado. Esse comando reutiliza o modelo instalado e pode pedir confirmacao da CLI. O Gemma continua disponivel para selecao quando carregado com o contexto exigido. Depois execute `.\.venv\Scripts\personal-ai.exe start-voice` na pasta do projeto.
 
 As [rotas da API Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/features/api-server) oferecem toolsets e aprovacoes nativos, mas o Luffy conserva `platform_toolsets.api_server: []` e recusa conversas caso `/v1/toolsets` indique ferramentas habilitadas. A execução das habilidades locais é independente do modelo; o planejador da 0.5.0 usa tool calling apenas para propor ações. `python scripts\intent_probe.py` testa classificacoes JSON sinteticas do modelo atual sem executar nenhuma habilidade. Qualquer modelo pode errar a classificacao; o aplicativo recusa propostas invalidas.
 
@@ -185,7 +193,7 @@ As [rotas da API Hermes](https://hermes-agent.nousresearch.com/docs/user-guide/f
 
 O Luffy usa atalhos determinísticos para pedidos inequívocos. Pedidos restantes passam por um planejador tipado que consulta **somente o LM Studio local**. O modelo pode propor uma habilidade do registro, continuar a conversa pelo Hermes ou pedir esclarecimento. Uma proposta nunca executa por si só: o aplicativo valida alvo e argumentos, aplica o Permission Manager e registra o resultado real. Ferramentas nativas do Hermes continuam desabilitadas. Facebook está no catálogo de sites; dizer apenas “Facebook” pede confirmação da intenção em outro turno.
 
-O Qwen `qwen/qwen3-4b-2507` e recomendado para o estagio atual, apos validacao manual de conversa e habilidades. O padrao versionado continua `google/gemma-4-e2b` para compatibilidade. A selecao particular de conversa e planejamento fica em `data/luffy/models.toml`, ignorado pelo Git. A interface distingue modelos instalados dos carregados. Selecione somente um modelo ja carregado; para conversa, o contexto ativo precisa atingir 65.536 tokens. No Hermes v0.21.3, o campo `model` sozinho e ignorado por padrao na API compativel: o Luffy envia `provider=lmstudio` junto do identificador selecionado. A troca de modelo de conversa cria uma nova sessao local e preserva as anteriores; uma sessao Hermes antiga que tenha uma selecao propria de modelo pode manter essa selecao se for reaberta.
+O Qwen `qwen/qwen3.5-9b` e o modelo **recomendado provisoriamente** apos a validacao manual da v0.6.0. O Qwen3-4B-2507 continua registrado como modelo usado na v0.5.0, e o padrao versionado continua `google/gemma-4-e2b` para compatibilidade. A selecao particular de conversa e planejamento fica em `data/luffy/models.toml`, ignorado pelo Git. A interface distingue modelos instalados dos carregados. Selecione somente um modelo ja carregado; para conversa, o contexto ativo precisa atingir 65.536 tokens. No Hermes v0.21.3, o campo `model` sozinho e ignorado por padrao na API compativel: o Luffy envia `provider=lmstudio` junto do identificador selecionado. A troca de modelo de conversa cria uma nova sessao local e preserva as anteriores; uma sessao Hermes antiga que tenha uma selecao propria de modelo pode manter essa selecao se for reaberta.
 
 ```powershell
 .\.venv\Scripts\personal-ai.exe models list
@@ -196,12 +204,12 @@ O Qwen `qwen/qwen3-4b-2507` e recomendado para o estagio atual, apos validacao m
 .\.venv\Scripts\personal-ai.exe start-voice --debug-routing
 ```
 
-Para usar o Qwen já instalado e carregado com 65.536 tokens neste computador:
+Para selecionar o Qwen3.5-9B ja instalado e carregado com 65.536 tokens neste computador:
 
 ```powershell
-.\.venv\Scripts\personal-ai.exe models probe qwen/qwen3-4b-2507
-.\.venv\Scripts\personal-ai.exe models select conversation qwen/qwen3-4b-2507
-.\.venv\Scripts\personal-ai.exe models select planner qwen/qwen3-4b-2507
+.\.venv\Scripts\personal-ai.exe models probe qwen/qwen3.5-9b
+.\.venv\Scripts\personal-ai.exe models select conversation qwen/qwen3.5-9b
+.\.venv\Scripts\personal-ai.exe models select planner qwen/qwen3.5-9b
 .\.venv\Scripts\personal-ai.exe start-voice --debug-routing
 ```
 
@@ -211,7 +219,7 @@ O usuario validou manualmente com Qwen: conversa natural por voz, abertura de Fa
 
 `models probe` usa apenas dados sintéticos e informa se uma chamada de ferramenta e um JSON Schema simples foram produzidos corretamente; isso não comprova interpretação segura de pedidos reais. Para comparar o comportamento anterior, use `chat --legacy-routing` ou `start-voice --legacy-routing`.
 
-Neste ambiente de desenvolvimento, o código executado está em 0.5.0, mas os metadados da instalação editável do `.venv` não puderam ser atualizados sem o backend de build `setuptools`. A tentativa local usou `--no-index --no-deps` e não instalou pacotes; o executável existente continua importando o código em `src/personal_ai`. Em uma instalação nova, `python -m pip install -e ".[voice]"` cria os metadados normalmente quando as dependências de build estiverem disponíveis.
+Neste ambiente, o executável existente importa o código em `src/personal_ai`, cujo `__version__` é 0.6.0. Os metadados locais da instalação editável retornaram versão ausente na revisão; portanto, confira a versão efetiva pelo código até reconstruir o ambiente. Em uma instalação nova, `python -m pip install -e ".[voice]"` cria os metadados quando as dependências de build estiverem disponíveis.
 
 O `start-voice` agora verifica o servidor LM Studio e o contexto antes de iniciar o gateway Hermes. Por padrão, ele apenas diagnostica ausência de servidor/modelo. Para permitir inicialização do servidor e carregamento de um **modelo já instalado**, crie ou edite o arquivo privado `data/luffy/models.toml` com:
 
@@ -226,3 +234,38 @@ Essas opções não fazem downloads, não descarregam modelos em uso e iniciam o
 A bateria sem efeitos externos está em `scripts/evaluate_v050.py`. Execute `python scripts/evaluate_v050.py --split dev` e `python scripts/evaluate_v050.py --split final --repeats 2` após instalar o projeto no ambiente virtual. Ela consulta o modelo local, mas nunca chama o executor. A avaliação complementa os testes manuais de voz e navegador.
 
 Uma interface grafica futura podera mostrar as aprovacoes, a auditoria e a disponibilidade das habilidades. Nao ha GUI nem agente autonomo em segundo plano na 0.5.0.
+
+## Pesquisa web na 0.6.0
+
+Pesquisa externa e opcional e fica desligada em uma instalacao nova. O comando abaixo cria `data/luffy/web.toml`, arquivo privado ignorado pelo Git. Com a opcao ligada, perguntas publicas sobre fatos atuais podem iniciar pesquisa automaticamente. Os termos da consulta sao enviados ao provedor publico; identidade personalizada, memorias e historico nao sao enviados. Perguntas sobre dados privados sao recusadas para pesquisa.
+
+**PowerShell:**
+
+```powershell
+cd '<pasta-do-projeto>'
+.\.venv\Scripts\Activate.ps1
+personal-ai web status
+personal-ai web enable
+personal-ai chat --debug-routing
+personal-ai start-voice --debug-routing
+```
+
+**CMD:**
+
+```cmd
+cd /d "<pasta-do-projeto>"
+.venv\Scripts\activate.bat
+personal-ai web enable
+personal-ai chat --debug-routing
+personal-ai start-voice --debug-routing
+```
+
+Use `personal-ai web disable` para desligar a pesquisa. `start-voice` continua iniciando somente o gateway Hermes local quando necessario; LM Studio e o modelo precisam estar carregados, salvo se a inicializacao assistida privada ja estiver configurada. A pesquisa nao e requisito para iniciar texto ou voz. `--debug-routing` mostra as decisoes apenas no terminal da sessao; evite compartilhar essa saida caso contenha transcricoes pessoais.
+
+O Luffy usa o mesmo planejador para `action`, `research`, `conversation` ou `clarify`. Atalhos deterministas de habilidades locais continuam. Resultados da web nao entram no registro de habilidades e nao podem autorizar acoes locais. A etapa de sintese recebe ate quatro fontes delimitadas e deve citar seus IDs; o aplicativo rejeita IDs e URLs nao recuperados. O texto exibe URLs e horario de consulta. Na voz, a resposta falada omite URLs longas, enquanto as fontes completas aparecem no terminal.
+
+Quando Coinbase, Open-Meteo ou Python.org retornam um dado estruturado completo e validado, o aplicativo pode responder diretamente em português, com unidade, horário e fonte. Isso evita uma segunda inferência para perguntas simples. Perguntas que exigem interpretação ainda usam a síntese local; uma falha dessa etapa pode apresentar apenas o fato verificado, deixando claro que a análise não foi concluída. Uma pergunta sobre por que uma pesquisa recente falhou usa o estado real dessa operação na mesma sessão por até cinco minutos.
+
+Fontes atuais: Bing News RSS para noticias e resultados esportivos recentes, com GDELT DOC 2.0 como alternativa e pausa temporaria apos timeout; TheSportsDB para o ultimo resultado em casa listado; Mwmbl para pesquisa geral, com MediaWiki/Wikipedia como alternativa enciclopedica. Coinbase Exchange, Open-Meteo e Python.org continuam nos temas especializados. O Bing pode retornar cobertura incompleta ou textos com caracteres incorretos; a data de publicacao nao prova a data de uma partida. O Mwmbl possui limite anonimo de 1 requisicao por segundo e 1.000 por mes, alem de indice ainda limitado. Nenhum dos provedores garante encontrar uma resposta. A sintese web pela API REST local do LM Studio tem limite de 25 segundos; o caminho legado de Hermes permanece com limite de 75 segundos em testes sem esse adaptador. Consulte [arquitetura e validacao](docs/web-intelligence-0.6.0.md).
+
+Os testes automatizados usam fontes simuladas e nao abrem navegador nem executam habilidades. Para avaliacao opcional com o Qwen local, `python scripts/evaluate_web_060.py` avalia 24 frases sem efeitos externos; `python scripts/evaluate_web_informal_holdout.py` avalia outras 20 frases informais. `python scripts/validate_web_correction.py --smoke` consulta Bitcoin e meteorologia de verdade, com navegador simulado. `python scripts/validate_general_web_060.py` consulta temas esportivos e gerais com fontes publicas, usa o gateway isolado e proibe abertura de navegador durante o ensaio. O usuario realizou uma validacao manual por voz com Qwen3.5-9B e Whisper Small PT-BR e considerou o estagio suficientemente funcional; a validacao exaustiva permanece pendente. Nenhuma dependencia adicional e necessaria.
